@@ -1,0 +1,14 @@
+# Requerimientos del frontend (React + Vite)
+
+# Estas dependencias se instalan automáticamente ejecutando:
+#   npm install
+# en la carpeta del frontend (donde está package.json).
+
+react
+react-dom
+react-router-dom
+@mui/material
+@emotion/react
+@emotion/styled
+@vitejs/plugin-react
+vite

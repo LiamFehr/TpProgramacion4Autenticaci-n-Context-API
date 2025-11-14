@@ -1,0 +1,11 @@
+{
+  "success": true,
+  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.mock-token",
+  "user": {
+    "id": "123456",
+    "username": "admin",
+    "email": "admin@example.com",
+    "roles": ["admin", "user"]
+  },
+  "expiresIn": 3600
+}

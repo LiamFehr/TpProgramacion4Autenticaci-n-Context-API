@@ -1,0 +1,19 @@
+{
+  "success": true,
+  "message": "Acceso autorizado al recurso protegido",
+  "data": {
+    "userProfile": {
+      "name": "Admin",
+      "email": "admin@example.com"
+    },
+    "stats": {
+      "visits": 42,
+      "notifications": 3
+    },
+    "recentActivity": [
+      "Login exitoso",
+      "Leyó documentación",
+      "Actualizó perfil"
+    ]
+  }
+}
