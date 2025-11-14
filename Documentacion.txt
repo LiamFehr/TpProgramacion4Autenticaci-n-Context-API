@@ -1,0 +1,553 @@
+==================================================
+DOCUMENTACIÓN DEL PROYECTO – FRONTEND Y BACKEND
+==================================================
+
+1. VISIÓN GENERAL
+-----------------
+
+El proyecto implementa un sistema completo de autenticación con:
+
+- Backend: FastAPI + SQLModel + PostgreSQL + JWT.
+- Frontend: React (Vite) + Context API + React Router + Material-UI.
+- Funcionalidades:
+  - Registro de usuarios.
+  - Login con email y contraseña.
+  - Generación y uso de token JWT (Bearer).
+  - Endpoint protegido /me.
+  - Persistencia de sesión en localStorage.
+  - Rutas protegidas en el frontend (Dashboard solo para usuarios autenticados).
+
+
+2. BACKEND – FASTAPI + POSTGRESQL
+---------------------------------
+
+2.1 Tecnologías utilizadas
+--------------------------
+
+- Python 3.10+
+- FastAPI
+- SQLModel
+- PostgreSQL
+- passlib
+- python-jose
+- python-dotenv
+- uvicorn
+
+
+2.2 Estructura de carpetas del backend
+--------------------------------------
+
+backend/
+└── app/
+    ├── __init__.py      # carga variables de entorno (.env)
+    ├── main.py          # app FastAPI, CORS, rutas
+    ├── db.py            # conexión BD y creación de tablas
+    ├── models.py        # modelos SQLModel (User)
+    ├── schemas.py       # esquemas Pydantic (entrada/salida)
+    └── auth.py          # lógica de autenticación, hashing y JWT
+
+
+2.3 Configuración de base de datos (db.py)
+------------------------------------------
+
+En app/db.py:
+
+    import os
+    from sqlmodel import SQLModel, create_engine
+
+    DATABASE_URL = os.getenv(
+        "DATABASE_URL",
+        "postgresql+psycopg2://auth_user:auth_pass@localhost:5432/auth_db",
+    )
+
+    engine = create_engine(DATABASE_URL, echo=False)
+
+    def create_db_and_tables():
+        SQLModel.metadata.create_all(engine)
+
+- Si no existe la variable de entorno DATABASE_URL, se usa por defecto:
+  - Base de datos: auth_db
+  - Usuario: auth_user
+  - Password: auth_pass
+  - Host: localhost
+  - Puerto: 5432
+
+El profesor puede crear esa base y usuario o bien definir DATABASE_URL en un archivo .env con sus propias credenciales.
+
+
+2.4 Variables de entorno (.env)
+-------------------------------
+
+En la raíz del backend (misma carpeta que app/), se puede crear un archivo .env con:
+
+    DATABASE_URL=postgresql+psycopg2://USER:PASSWORD@localhost:5432/NOMBRE_DB
+    SECRET_KEY=una_clave_secreta_larga
+    ACCESS_TOKEN_EXPIRE_MINUTES=60
+
+En app/__init__.py:
+
+    from dotenv import load_dotenv
+    load_dotenv()
+
+Esto hace que las variables del .env se carguen al iniciar el paquete.
+
+
+2.5 Modelo de usuario (models.py)
+---------------------------------
+
+En app/models.py:
+
+    from typing import Optional
+    from sqlmodel import SQLModel, Field, UniqueConstraint
+
+    class User(SQLModel, table=True):
+        __table_args__ = (UniqueConstraint("email"),)
+        id: Optional[int] = Field(default=None, primary_key=True)
+        email: str = Field(index=True)
+        password_hash: str
+
+- El email es único en la base de datos.
+- password_hash almacena la contraseña hasheada.
+
+
+2.6 Esquemas Pydantic (schemas.py)
+----------------------------------
+
+En app/schemas.py:
+
+    from pydantic import BaseModel, EmailStr, Field
+
+    class RegisterIn(BaseModel):
+        email: EmailStr
+        password: str = Field(min_length=6, max_length=72)
+
+    class LoginIn(BaseModel):
+        email: EmailStr
+        password: str = Field(max_length=72)
+
+    class UserOut(BaseModel):
+        id: int
+        email: EmailStr
+
+    class TokenOut(BaseModel):
+        access_token: str
+        token_type: str = "bearer"
+
+
+2.7 Lógica de autenticación (auth.py)
+-------------------------------------
+
+Archivo: app/auth.py
+
+Hash de contraseñas (passlib) y recorte seguro de longitud:
+
+    from passlib.context import CryptContext
+
+    pwd_context = CryptContext(schemes=["sha256_crypt"], deprecated="auto")
+    MAX_BCRYPT_LEN = 72
+
+    def _bcrypt_safe(p: str) -> str:
+        # Convierte a bytes, recorta a 72 bytes y vuelve a string
+        # para evitar problemas con implementaciones de bcrypt.
+        ...
+
+    def hash_password(password: str) -> str:
+        safe = _bcrypt_safe(password)
+        return pwd_context.hash(safe)
+
+    def verify_password(plain: str, hashed: str) -> bool:
+        safe = _bcrypt_safe(plain)
+        return pwd_context.verify(safe, hashed)
+
+JWT:
+
+    import os
+    from datetime import datetime, timedelta
+    from jose import jwt
+
+    SECRET_KEY = os.getenv("SECRET_KEY", "change_me")
+    ALGORITHM = "HS256"
+    ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "60"))
+
+    def create_access_token(sub: str, expires_minutes: int = ACCESS_TOKEN_EXPIRE_MINUTES) -> str:
+        to_encode = {"sub": sub, "exp": datetime.utcnow() + timedelta(minutes=expires_minutes)}
+        return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+
+Obtención de usuario actual desde el token:
+
+    from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+    from fastapi import Depends, HTTPException, status
+    from sqlmodel import Session, select
+
+    bearer_scheme = HTTPBearer(auto_error=True)
+
+    def get_session():
+        with Session(engine) as session:
+            yield session
+
+    def get_current_user(
+        credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
+        session: Session = Depends(get_session),
+    ) -> User:
+        token = credentials.credentials
+        cred_exc = HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid credentials",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+        try:
+            payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+            email = payload.get("sub")
+            if email is None:
+                raise cred_exc
+        except JWTError:
+            raise cred_exc
+
+        user = session.exec(select(User).where(User.email == email)).first()
+        if not user:
+            raise cred_exc
+        return user
+
+
+2.8 API y rutas principales (main.py)
+-------------------------------------
+
+Archivo: app/main.py
+
+    from fastapi import FastAPI, Depends, HTTPException, status
+    from fastapi.middleware.cors import CORSMiddleware
+    from fastapi.openapi.utils import get_openapi
+    from sqlmodel import Session, select
+
+    from .db import create_db_and_tables
+    from .models import User
+    from .schemas import RegisterIn, LoginIn, UserOut, TokenOut
+    from .auth import (
+        get_session,
+        hash_password,
+        verify_password,
+        create_access_token,
+        get_current_user,
+    )
+
+    app = FastAPI(title="Auth API", version="1.0.0")
+
+    # CORS abierto para desarrollo
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @app.on_event("startup")
+    def on_startup():
+        create_db_and_tables()
+
+Endpoint de registro:
+
+    @app.post("/auth/register", response_model=UserOut, tags=["auth"], status_code=201)
+    def register(payload: RegisterIn, session: Session = Depends(get_session)):
+        existing = session.exec(select(User).where(User.email == payload.email)).first()
+        if existing:
+            raise HTTPException(status_code=400, detail="Email already registered")
+
+        user = User(email=payload.email, password_hash=hash_password(payload.password))
+        session.add(user)
+        session.commit()
+        session.refresh(user)
+        return UserOut(id=user.id, email=user.email)
+
+Endpoint de login:
+
+    @app.post("/auth/login", response_model=TokenOut, tags=["auth"])
+    def login(payload: LoginIn, session: Session = Depends(get_session)):
+        user = session.exec(select(User).where(User.email == payload.email)).first()
+        if not user or not verify_password(payload.password, user.password_hash):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid email or password",
+            )
+        token = create_access_token(sub=user.email)
+        return TokenOut(access_token=token)
+
+Endpoint protegido /me:
+
+    @app.get("/me", response_model=UserOut, tags=["auth"])
+    def me(current: User = Depends(get_current_user)):
+        return UserOut(id=current.id, email=current.email)
+
+Además, en main.py se configura un esquema OpenAPI personalizado para documentar el uso de Bearer Token en Swagger (/docs).
+
+
+2.9 Requerimientos y ejecución del backend
+------------------------------------------
+
+Requisitos:
+
+- Python 3.10+
+- PostgreSQL
+- pip
+
+Pasos para el profesor:
+
+1) Configurar la base de datos (PostgreSQL):
+
+   - Crear una base de datos (por ejemplo auth_db).
+   - Crear un usuario y contraseña, o usar el usuario postgres.
+   - Ajustar DATABASE_URL en .env o en db.py.
+
+2) Instalar dependencias y ejecutar:
+
+   cd backend
+   python -m venv venv
+   # Windows:
+   venv\Scripts\activate
+   # Linux/Mac:
+   source venv/bin/activate
+
+   pip install -r requirements.txt
+   # (o instalar manualmente fastapi, uvicorn, sqlmodel, psycopg2-binary, passlib, python-jose, python-dotenv)
+
+   python -m uvicorn app.main:app --reload
+
+3) Backend disponible en:
+
+   - API:  http://localhost:8000
+   - Swagger: http://localhost:8000/docs
+
+
+3. FRONTEND – REACT + VITE
+--------------------------
+
+Estas documentos del frontend pueden solo ser utilizados en ejecución de código (src.zip). A partir de la arquitectura trabajada, se describe el comportamiento esperado para que el profesor pueda entender y replicar la app.
+
+3.1 Tecnologías
+---------------
+
+- React (Vite)
+- React Router DOM
+- Context API
+- Material-UI (MUI)
+- Fetch API (wrapper httpJson)
+
+
+3.2 Estructura esperada del frontend
+------------------------------------
+
+frontend/
+├── src/
+│   ├── contexts/
+│   │   └── AuthContext.jsx        # manejo global de autenticación
+│   ├── pages/
+│   │   ├── Login.jsx              # pantalla de login
+│   │   ├── Register.jsx           # pantalla de registro
+│   │   └── Dashboard.jsx          # ruta protegida
+│   ├── lib/
+│   │   └── http.js                # wrapper httpJson para el backend
+│   ├── App.jsx                    # definición de rutas (React Router)
+│   └── main.jsx                   # montaje de <AuthProvider> y <App />
+├── package.json
+└── vite.config.js
+
+
+3.3 Configuración HTTP (src/lib/http.js)
+----------------------------------------
+
+El frontend se comunica con el backend a través de una función httpJson:
+
+    export const API_URL = "http://localhost:8000";
+
+    export async function httpJson(path, { method = "GET", body, token } = {}) {
+      const res = await fetch(`${API_URL}${path}`, {
+        method,
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+
+      let data = {};
+      try {
+        data = await res.json();
+      } catch {
+        data = {};
+      }
+
+      if (!res.ok) {
+        const msg =
+          data?.detail ||
+          data?.error ||
+          data?.message ||
+          `HTTP ${res.status}`;
+        throw new Error(msg);
+      }
+
+      return data;
+    }
+
+- API_URL apunta al backend FastAPI en http://localhost:8000.
+- Si se pasa token, se agrega Authorization: Bearer <token>.
+
+
+3.4 AuthContext – Contexto de autenticación
+-------------------------------------------
+
+El AuthContext expone (conceptualmente) la siguiente interfaz:
+
+    {
+      user,              // { id, email }
+      token,             // string JWT
+      loading,           // bool mientras se hace login / llamadas
+      initializing,      // bool inicial mientras se levanta la sesión
+      isAuthenticated,   // !!user
+      login(email, password),
+      logout(),
+      fetchProtectedData(), // función que usa token para obtener datos protegidos (ej: /me)
+    }
+
+Comportamiento principal:
+
+- login(email, password):
+  - Llama a POST /auth/login con { email, password }.
+  - Recibe { access_token }.
+  - Guarda el token en localStorage.
+  - Llama a GET /me con el Bearer token.
+  - Guarda los datos de usuario en user.
+
+- logout():
+  - Limpia user y token.
+  - Elimina el token de localStorage.
+
+- Persistencia de sesión:
+  - Al montar el contexto, si existe un token en localStorage, se intenta llamar a /me.
+  - Si /me responde 200, se restaura user y la sesión queda activa.
+  - Si hay error, se elimina el token.
+
+
+3.5 Páginas principales
+-----------------------
+
+Login.jsx:
+- Formulario con email y contraseña.
+- Usa useAuth() y llama login(email, password).
+- En caso de éxito, navega a /dashboard.
+- En caso de error, muestra mensaje (ej: "Invalid email or password").
+
+Register.jsx:
+- Formulario con email y contraseña.
+- Envía POST /auth/register con body { email, password }.
+- Si el registro es exitoso (201 Created), puede:
+  - O bien redirigir a /login,
+  - O bien realizar login automático y llevar al usuario a /dashboard.
+
+Dashboard.jsx:
+- Ruta protegida, solo visible si isAuthenticated es true.
+- Usa useAuth() para obtener user y logout().
+- Muestra al menos el email del usuario.
+- Puede llamar fetchProtectedData() para demostrar acceso a un endpoint protegido.
+- Si !isAuthenticated, redirige a /login.
+
+
+3.6 Rutas (App.jsx)
+-------------------
+
+Las rutas principales esperadas son:
+
+- /login        → Login.jsx
+- /register     → Register.jsx
+- /dashboard    → Dashboard.jsx
+
+La ruta /dashboard está protegida. Se puede proteger:
+- Dentro de Dashboard.jsx con un useEffect que chequea isAuthenticated y haga navigate("/login"), o
+- Mediante un componente ProtectedRoute.
+
+Ejemplo conceptual dentro del Dashboard:
+
+    const { isAuthenticated } = useAuth();
+    const navigate = useNavigate();
+
+    useEffect(() => {
+      if (!isAuthenticated) {
+        navigate("/login");
+      }
+    }, [isAuthenticated, navigate]);
+
+
+3.7 Requerimientos y ejecución del frontend
+-------------------------------------------
+
+Requisitos:
+
+- Node.js 18+ recomendado
+- npm 9+ (o yarn/pnpm)
+
+Pasos para el profesor:
+
+1) Instalar dependencias:
+
+   cd frontend
+   npm install
+
+2) Ejecutar la aplicación:
+
+   npm run dev
+
+3) Frontend disponible en:
+
+   http://localhost:5173
+
+
+3.8 Flujo de prueba completo
+----------------------------
+
+1) Levantar el backend:
+
+   cd backend
+   python -m venv venv
+   venv\Scripts\activate (Windows) o source venv/bin/activate (Linux/Mac)
+   python -m uvicorn app.main:app --reload
+
+2) Levantar el frontend:
+
+   cd frontend
+   npm install
+   npm run dev
+
+3) Abrir el navegador en:
+
+   http://localhost:5173
+
+4) Probar:
+
+   - Registro:
+     - Ir a /register.
+     - Crear un usuario nuevo (email y contraseña ≥ 6 caracteres).
+     - Ver que el backend responde 201 Created en /auth/register.
+
+   - Login:
+     - Ir a /login.
+     - Ingresar el email y contraseña registrados.
+     - Ver que:
+       - Se hace POST /auth/login (200 OK).
+       - Se hace GET /me con el Bearer token (200 OK).
+       - Se navega a /dashboard.
+
+   - Dashboard:
+     - Ver el email del usuario logueado.
+     - Refrescar la página (F5) y comprobar que la sesión se conserva gracias a localStorage.
+     - Si se intenta acceder a /dashboard sin estar logueado, redirige automáticamente a /login.
+
+   - Logout:
+     - Usar el botón "Cerrar sesión" (logout()).
+     - Confirmar que se vuelve a /login y que /dashboard deja de ser accesible sin login.
+
+
+4. RESUMEN FINAL
+----------------
+
+- El backend implementa un sistema de autenticación robusto con FastAPI, JWT, SQLModel y PostgreSQL.
+- El frontend implementa la guía de autenticación con Context API, rutas protegidas y persistencia en localStorage, pero usando un backend real en lugar de archivos JSON.
+- El profesor puede replicar el entorno siguiendo los pasos de instalación y ejecución indicados para backend y frontend, y probar el flujo completo de registro, login, acceso a ruta protegida (/dashboard), persistencia y logout.
